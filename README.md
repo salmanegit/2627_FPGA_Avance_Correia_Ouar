@@ -37,6 +37,45 @@ Dans la boucle principale, un décalage de bit (`<<`) permet de faire défiler l
 <img width="480" height="640" alt="image" src="https://github.com/user-attachments/assets/647aa1ad-4b5d-4d33-b399-bec998813cd5" />
 
 
+# Petit projet
+
+## Le niveau à bulles
 
 
+L'objectif de cette partie est d'utiliser l'accéléromètre **ADXL345** (accessible en I2C) afin de mesurer l'inclinaison de la carte et d'afficher la position de la « bulle » sur les 10 LEDs.
 
+### Ajout du bus I2C
+
+Dans Platform Designer (`sopc/nios.qsys`), nous avons ajouté une IP **Avalon I2C (Host)** reliée au bus de données du Nios V/m, à l'horloge et au reset, puis exporté son interface série (`i2c_serial`).
+
+Le protocole I2C fonctionnant en collecteur ouvert (*open-drain*), les lignes `SDA` et `SCL` sont bidirectionnelles (`inout`). Dans `tp_nios_v.vhd`, nous avons donc géré ces signaux à l'aide de tampons trois états : le FPGA force la ligne à `'0'` lorsque l'IP I2C demande un niveau bas, et la laisse en haute impédance (`'Z'`) le reste du temps. Après avoir ajouté les contraintes de broches correspondantes dans `tp_nios_v.qsf`, nous avons recompilé le projet, flashé le FPGA et régénéré la BSP pour intégrer les pilotes I2C (`altera_avalon_i2c.h`).
+
+```VHDL
+s_i2c_scl_in <= io_i2c_scl;
+io_i2c_scl   <= '0' when s_i2c_scl_oe = '1' else 'Z';
+s_i2c_sda_in <= io_i2c_sda;
+io_i2c_sda   <= '0' when s_i2c_sda_oe = '1' else 'Z';
+```
+
+
+### Pilotage de l'ADXL345 et affichage sur les LEDs
+
+Pour la partie logicielle, nous initialisons d'abord le contrôleur I2C (`alt_avalon_i2c_open`) et configurons l'adresse esclave de l'ADXL345. Pour valider la communication, nous lisons le registre `DEVID`, qui doit renvoyer la valeur fixe `0xE5`. Nous activons ensuite le mode mesure en écrivant dans le registre `POWER_CTL`.
+
+Dans la boucle principale, le programme lit périodiquement les registres de données de l'axe choisi (`DATAX0`/`DATAX1` ou `DATAY0`/`DATAY1`), reconstruit la valeur signée sur 16 bits, puis la convertit en un indice compris entre `0` et `9`. La LED correspondante est alors allumée via `IOWR_ALTERA_AVALON_PIO_DATA(PIO_0_BASE, 1 << index)`, ce qui reproduit le comportement d'un niveau à bulle.
+
+## Le retour de l'écran magique
+
+L'objectif de cette dernière partie est de combiner le projet d'écran magique (réalisé en mineure) avec notre système Nios V, afin de pouvoir effacer l'écran simplement en retournant la carte, grâce à l'accéléromètre ADXL345.
+
+### Intégration matérielle
+
+Dans Platform Designer (`sopc/nios.qsys`), nous avons ajouté un nouveau périphérique **PIO de 1 bit** en sortie, relié au bus de données du Nios V/m et exporté vers le VHDL. Ce signal sert de commande d'effacement pour le module de l'écran magique.
+
+Dans `tp_nios_v.vhd`, nous avons ensuite instancié le bloc de l'écran magique aux côtés du Nios V, puis connecté la sortie du PIO directement à l'entrée d'effacement de l'écran. Après avoir ajouté les contraintes de broches nécessaires (encodeurs rotatifs, sortie vidéo) dans `tp_nios_v.qsf`, nous avons recompilé le design complet, flashé le FPGA et mis à jour la BSP.
+
+### Détection du retournement côté logiciel
+
+Côté logiciel, le programme lit en continu l'accélération sur l'axe Z (`DATAZ0` / `DATAZ1`) de l'ADXL345. Lorsque la carte est à l'endroit, la gravité mesurée sur l'axe Z reste positive ; dès qu'elle est retournée, cette valeur devient négative et passe sous un seuil prédéfini.
+
+Lorsque cette condition est détectée, le Nios V génère une impulsion sur le PIO d'effacement (`IOWR_ALTERA_AVALON_PIO_DATA`) afin de remettre à zéro la mémoire vidéo de l'écran magique, avant de repasser le signal à `0` pour permettre à l'utilisateur de dessiner à nouveau.
